@@ -541,7 +541,12 @@ mod tests {
         drop(iter);
 
         assert_eq!(
-            vec![InternalValue::from_components(*b"a", *b"new", 998, ValueType::Value)],
+            vec![InternalValue::from_components(
+                *b"a",
+                *b"new",
+                998,
+                ValueType::Value
+            )],
             cb.items,
         );
 

@@ -41,7 +41,12 @@ const KEY_PREFIXES: [&str; 4] = ["a", "ab", "abc", "b"];
 const SCAN_PREFIXES: [&str; 6] = ["a", "ab", "abc", "b", "abd", "z"];
 
 fn key(id: u8) -> Vec<u8> {
-    format!("{}{:02}", KEY_PREFIXES[usize::from(id) % KEY_PREFIXES.len()], id).into_bytes()
+    format!(
+        "{}{:02}",
+        KEY_PREFIXES[usize::from(id) % KEY_PREFIXES.len()],
+        id
+    )
+    .into_bytes()
 }
 
 /// Every value is unique (it encodes its key and seqno), so reading a stale or
@@ -57,23 +62,37 @@ fn value(key_id: u8, seqno: SeqNo, len: u16) -> Vec<u8> {
 
 #[derive(Clone, Debug)]
 enum Op {
-    Insert { key: u8, len: u16 },
-    Remove { key: u8 },
+    Insert {
+        key: u8,
+        len: u16,
+    },
+    Remove {
+        key: u8,
+    },
     /// Weak (single) delete; only applied when its semantics are well-defined
     /// (see `Model::can_weak_delete`), otherwise turned into a normal remove.
-    RemoveWeak { key: u8 },
+    RemoveWeak {
+        key: u8,
+    },
     /// Seal the active memtable without flushing it
     Rotate,
     Flush,
     CompactLeveled,
     MajorCompact,
     /// Bulk ingestion; keys are sorted and deduplicated before use
-    Ingest { items: Vec<(u8, Option<u16>)> },
+    Ingest {
+        items: Vec<(u8, Option<u16>)>,
+    },
     TakeSnapshot,
-    ReleaseSnapshot { idx: usize },
+    ReleaseSnapshot {
+        idx: usize,
+    },
     Reopen,
     Clear,
-    CheckRange { lo: Bound<u8>, hi: Bound<u8> },
+    CheckRange {
+        lo: Bound<u8>,
+        hi: Bound<u8>,
+    },
 }
 
 fn value_len() -> impl Strategy<Value = u16> {
@@ -256,10 +275,7 @@ impl Model {
     fn view(&self, read_seqno: SeqNo) -> BTreeMap<Vec<u8>, Vec<u8>> {
         let mut out = BTreeMap::new();
         for (&k, versions) in &self.history {
-            let latest = versions
-                .iter()
-                .rev()
-                .find(|(seqno, _)| *seqno < read_seqno);
+            let latest = versions.iter().rev().find(|(seqno, _)| *seqno < read_seqno);
             if let Some((_, Entry::Put(v))) = latest {
                 out.insert(key(k), v.clone());
             }
@@ -269,7 +285,12 @@ impl Model {
 
     /// The oldest seqno whose view must still be preserved by GC
     fn gc_watermark(&self, current: SeqNo) -> SeqNo {
-        self.snapshots.iter().copied().min().unwrap_or(current).min(current)
+        self.snapshots
+            .iter()
+            .copied()
+            .min()
+            .unwrap_or(current)
+            .min(current)
     }
 
     /// Simulates a restart: unflushed (memtable) writes are lost, and
@@ -295,9 +316,7 @@ struct Harness {
 
 type Kv = (Vec<u8>, Vec<u8>);
 
-fn collect(
-    iter: impl Iterator<Item = lsm_tree::IterGuardImpl>,
-) -> Result<Vec<Kv>, TestCaseError> {
+fn collect(iter: impl Iterator<Item = lsm_tree::IterGuardImpl>) -> Result<Vec<Kv>, TestCaseError> {
     use lsm_tree::Guard;
 
     iter.map(|guard| {
@@ -457,7 +476,12 @@ impl Harness {
         v
     }
 
-    fn check_range(&self, read_seqno: SeqNo, lo: Bound<u8>, hi: Bound<u8>) -> Result<(), TestCaseError> {
+    fn check_range(
+        &self,
+        read_seqno: SeqNo,
+        lo: Bound<u8>,
+        hi: Bound<u8>,
+    ) -> Result<(), TestCaseError> {
         let lo = lo.map(key);
         let hi = hi.map(key);
 
@@ -486,7 +510,13 @@ impl Harness {
 
         let mut rev = collect(self.tree().range(range.clone(), read_seqno, None).rev())?;
         rev.reverse();
-        prop_assert_eq!(&rev, &expected, "reverse range {:?} @ {}", range, read_seqno);
+        prop_assert_eq!(
+            &rev,
+            &expected,
+            "reverse range {:?} @ {}",
+            range,
+            read_seqno
+        );
 
         Ok(())
     }
@@ -494,8 +524,10 @@ impl Harness {
     fn check(&self) -> Result<(), TestCaseError> {
         for read_seqno in self.read_seqnos() {
             let expected = self.model.view(read_seqno);
-            let expected_vec: Vec<Kv> =
-                expected.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let expected_vec: Vec<Kv> = expected
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
 
             // Full scans, both directions
             let fwd = collect(self.tree().iter(read_seqno, None))?;
@@ -516,7 +548,10 @@ impl Harness {
                     String::from_utf8_lossy(&k),
                     read_seqno
                 );
-                prop_assert_eq!(io(self.tree().contains_key(&k, read_seqno))?, expected.contains_key(&k));
+                prop_assert_eq!(
+                    io(self.tree().contains_key(&k, read_seqno))?,
+                    expected.contains_key(&k)
+                );
             }
 
             // Prefix scans
@@ -535,7 +570,12 @@ impl Harness {
 
             // First/last
             let first = collect(self.tree().first_key_value(read_seqno, None).into_iter())?;
-            prop_assert_eq!(first.first(), expected_vec.first(), "first @ {}", read_seqno);
+            prop_assert_eq!(
+                first.first(),
+                expected_vec.first(),
+                "first @ {}",
+                read_seqno
+            );
             let last = collect(self.tree().last_key_value(read_seqno, None).into_iter())?;
             prop_assert_eq!(last.first(), expected_vec.last(), "last @ {}", read_seqno);
 
@@ -581,4 +621,3 @@ proptest! {
         run(setup, ops)?;
     }
 }
-
