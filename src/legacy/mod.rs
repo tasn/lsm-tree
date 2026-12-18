@@ -24,6 +24,58 @@ pub mod v3 {
             .map_err(Into::into)
     }
 
+    /// Checks the version file against the checksum stored in the "current" file
+    fn verify_version_checksum(folder: &Path, version_file_path: &Path) -> crate::Result<()> {
+        use std::io::Read;
+
+        let mut current = vec![];
+        std::fs::File::open(folder.join(CURRENT_VERSION_FILE))?.read_to_end(&mut current)?;
+
+        // version ID (u64) + checksum (u128) + checksum type (u8)
+        let Some((checksum_bytes, rest)) =
+            current.get(8..).and_then(|b| b.split_first_chunk::<16>())
+        else {
+            log::error!("current version file is too short - maybe the file is corrupted?");
+            return Err(crate::Error::Unrecoverable);
+        };
+
+        match rest {
+            [0] => {} // 0 = xxh3
+            [tag] => return Err(crate::Error::InvalidTag(("ChecksumType", *tag))),
+            _ => {
+                log::error!(
+                    "current version file has an invalid length - maybe the file is corrupted?"
+                );
+                return Err(crate::Error::Unrecoverable);
+            }
+        }
+
+        let expected = Checksum::from_raw(u128::from_le_bytes(*checksum_bytes));
+
+        let mut hasher = xxhash_rust::xxh3::Xxh3Default::new();
+        let mut file = std::fs::File::open(version_file_path)?;
+        let mut buf = vec![0; 64 * 1_024];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            #[expect(clippy::indexing_slicing, reason = "n <= buf.len()")]
+            hasher.update(&buf[..n]);
+        }
+        let got = Checksum::from_raw(hasher.digest128());
+
+        if got != expected {
+            log::error!(
+                "Checksum mismatch for version file {}, got={got}, expected={expected}",
+                version_file_path.display(),
+            );
+            return Err(crate::Error::ChecksumMismatch { got, expected });
+        }
+
+        Ok(())
+    }
+
     struct RecoveredTable {
         id: TableId,
         checksum: Checksum,
@@ -46,6 +98,10 @@ pub mod v3 {
     fn recover(folder: &Path) -> crate::Result<Recovery> {
         let curr_version_id = get_current_version(folder)?;
         let version_file_path = folder.join(format!("v{curr_version_id}"));
+
+        // IMPORTANT: Validate the version file against the checksum stored in "current"
+        // before trusting any of its contents (table IDs, levels, seqnos, ...)
+        verify_version_checksum(folder, &version_file_path)?;
 
         log::info!(
             "Recovering current manifest at {}",
@@ -241,13 +297,15 @@ pub mod v3 {
                             })
                             .collect::<crate::Result<Vec<_>>>()?;
 
-                        Ok(Arc::new(
-                            #[expect(
-                                clippy::expect_used,
-                                reason = "empty runs should not exist, so there should not be any empty persisted runs"
-                            )]
-                            Run::new(run_tables).expect("persisted runs should not be empty"),
-                        ))
+                        // NOTE: Empty runs are never persisted, so this is corruption
+                        let run = Run::new(run_tables).ok_or_else(|| {
+                            log::error!(
+                                "Version contains an empty run - maybe the file is corrupted?"
+                            );
+                            crate::Error::Unrecoverable
+                        })?;
+
+                        Ok(Arc::new(run))
                     })
                     .collect::<crate::Result<Vec<_>>>()?;
 
