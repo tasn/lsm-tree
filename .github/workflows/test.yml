@@ -78,6 +78,53 @@ jobs:
           files: lcov.info
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+  miri:
+    # Checks the unsafe code (block/blob decoding, slices) for undefined behavior
+    #
+    # NOTE: Tests that create memtables are skipped: crossbeam-skiplist trips
+    # Miri's aliasing model, and table-building tests are too slow under Miri
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - name: Set up cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ runner.os }}-cargo-miri
+      - name: Run unit tests under Miri
+        run: >-
+          cargo miri test --lib --all-features --
+          slice:: table::block:: table::data_block:: table::index_block::
+          double_ended_peekable:: compaction::stream:: vlog:: compression::
+          --skip memtable::
+        env:
+          MIRIFLAGS: -Zmiri-disable-isolation
+  tsan:
+    # Runs the concurrency stress test under ThreadSanitizer
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - name: Set up cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ runner.os }}-cargo-tsan
+      - name: Run concurrency tests under ThreadSanitizer
+        run: >-
+          cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --all-features
+          --test concurrency_snapshot_isolation
+        env:
+          RUSTFLAGS: -Zsanitizer=thread
+          # TSan slows the readers down a lot
+          CONCURRENCY_ROUNDS: 3
   cross:
     timeout-minutes: 15
     name: cross

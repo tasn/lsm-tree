@@ -1,0 +1,46 @@
+name: Extended tests
+
+# The randomized tests (model-based, crash consistency, persistence failures,
+# concurrency) run with few cases on every push; this runs them with many more
+# cases, which takes too long for every pull request.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  extended:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Set up cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ runner.os }}-cargo-extended
+      - name: Run randomized tests with many cases
+        run: >-
+          cargo test --release --all-features
+          --test model_based
+          --test crash_recovery
+          --test persist_failure
+          --test concurrency_snapshot_isolation
+          --test corruption
+        env:
+          PROPTEST_CASES: 5000
+          CRASH_SEEDS: 50
+          PERSIST_FAILURE_SEEDS: 200
+          CONCURRENCY_ROUNDS: 100
