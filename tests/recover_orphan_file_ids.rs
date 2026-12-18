@@ -12,7 +12,10 @@ use test_log::test;
 
 #[test]
 fn recover_does_not_reuse_orphaned_file_ids() -> lsm_tree::Result<()> {
-    for kv_separation in [None, Some(KvSeparationOptions::default().separation_threshold(1))] {
+    for kv_separation in [
+        None,
+        Some(KvSeparationOptions::default().separation_threshold(1)),
+    ] {
         let folder = tempfile::tempdir()?;
         let seqno = SequenceNumberCounter::default();
 
@@ -20,7 +23,10 @@ fn recover_does_not_reuse_orphaned_file_ids() -> lsm_tree::Result<()> {
         std::fs::create_dir_all(folder.path().join("tables"))?;
         std::fs::create_dir_all(folder.path().join("blobs"))?;
         for id in 0..3 {
-            std::fs::write(folder.path().join("tables").join(id.to_string()), b"garbage")?;
+            std::fs::write(
+                folder.path().join("tables").join(id.to_string()),
+                b"garbage",
+            )?;
             std::fs::write(folder.path().join("blobs").join(id.to_string()), b"garbage")?;
         }
         // Unrelated files are ignored
@@ -37,7 +43,10 @@ fn recover_does_not_reuse_orphaned_file_ids() -> lsm_tree::Result<()> {
         }
 
         for i in 0..3u8 {
-            assert_eq!(Some(b"value".as_slice()), tree.get([i], SeqNo::MAX)?.as_deref());
+            assert_eq!(
+                Some(b"value".as_slice()),
+                tree.get([i], SeqNo::MAX)?.as_deref()
+            );
         }
     }
 

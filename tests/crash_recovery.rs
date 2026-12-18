@@ -175,7 +175,10 @@ fn run_child(dir: &Path) -> lsm_tree::Result<()> {
 
     // Completed without crashing
     write_allowed_states(dir, &[workload.model.durable_view()])?;
-    std::fs::write(dir.join("persist_count"), workload.persister.count.to_string())?;
+    std::fs::write(
+        dir.join("persist_count"),
+        workload.persister.count.to_string(),
+    )?;
 
     Ok(())
 }
@@ -200,14 +203,20 @@ fn spawn_child(
     crash: Option<(usize, bool)>,
 ) -> std::process::ExitStatus {
     let mut cmd = Command::new(std::env::current_exe().expect("current exe"));
-    cmd.args(["--exact", "crash_child", "--nocapture", "--test-threads", "1"])
-        .env(ENV_DIR, dir)
-        .env(ENV_SEED, seed.to_string())
-        .env(ENV_BLOB, if blob { "1" } else { "0" })
-        .env_remove(ENV_CRASH_AT)
-        .env_remove(ENV_CRASH_AFTER)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+    cmd.args([
+        "--exact",
+        "crash_child",
+        "--nocapture",
+        "--test-threads",
+        "1",
+    ])
+    .env(ENV_DIR, dir)
+    .env(ENV_SEED, seed.to_string())
+    .env(ENV_BLOB, if blob { "1" } else { "0" })
+    .env_remove(ENV_CRASH_AT)
+    .env_remove(ENV_CRASH_AFTER)
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
     if let Some((at, after)) = crash {
         cmd.env(ENV_CRASH_AT, at.to_string());
         if after {
@@ -221,7 +230,11 @@ fn spawn_child(
 /// the crash happened halfway through writing it
 fn truncate_unreferenced(dir: &Path, raw: &RawVersionData) -> std::io::Result<()> {
     let tables: BTreeSet<String> = raw.tables().map(|t| t.id().to_string()).collect();
-    let blobs: BTreeSet<String> = raw.blob_files().iter().map(|b| b.id().to_string()).collect();
+    let blobs: BTreeSet<String> = raw
+        .blob_files()
+        .iter()
+        .map(|b| b.id().to_string())
+        .collect();
 
     for (folder, referenced) in [("tables", &tables), ("blobs", &blobs)] {
         let folder = tree_path(dir).join(folder);
@@ -284,7 +297,11 @@ fn verify_crash(dir: &Path, blob: bool, what: &str) -> lsm_tree::Result<()> {
             seqno.get() - 1,
         )
         .unwrap_or_else(|e| panic!("{what}: compaction after recovery failed: {e:?}"));
-    assert_eq!(expected, scan(&tree)?, "{what}: after writing to the recovered tree");
+    assert_eq!(
+        expected,
+        scan(&tree)?,
+        "{what}: after writing to the recovered tree"
+    );
 
     drop(tree);
     drop(provider);
@@ -308,7 +325,10 @@ fn crash_at_every_point(blob: bool) -> lsm_tree::Result<()> {
         // Dry run, to learn how many edits the workload persists
         let dir = tempfile::tempdir()?;
         let status = spawn_child(dir.path(), seed, blob, None);
-        assert!(status.success(), "seed {seed}: child failed without crash: {status}");
+        assert!(
+            status.success(),
+            "seed {seed}: child failed without crash: {status}"
+        );
         verify_crash(dir.path(), blob, &format!("seed {seed}, no crash"))?;
         let count: usize = std::fs::read_to_string(dir.path().join("persist_count"))?
             .parse()

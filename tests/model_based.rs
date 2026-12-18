@@ -22,9 +22,9 @@ use lsm_tree::{
         BlockSizePolicy, BloomConstructionPolicy, CompressionPolicy, FilterPolicy,
         FilterPolicyEntry, HashRatioPolicy, PinningPolicy, RestartIntervalPolicy,
     },
-    AbstractTree, AnyTree, CompressionType, Config, IoSuperVersionSetProvider,
-    KvSeparationOptions, RawVersionData, SeqNo, SequenceNumberCounter, UserKey, UserValue,
-    VersionEdit, VersionEditPersister,
+    AbstractTree, AnyTree, CompressionType, Config, IoSuperVersionSetProvider, KvSeparationOptions,
+    RawVersionData, SeqNo, SequenceNumberCounter, UserKey, UserValue, VersionEdit,
+    VersionEditPersister,
 };
 use proptest::prelude::*;
 use std::{
@@ -45,7 +45,12 @@ const KEY_PREFIXES: [&str; 4] = ["a", "ab", "abc", "b"];
 const SCAN_PREFIXES: [&str; 6] = ["a", "ab", "abc", "b", "abd", "z"];
 
 fn key(id: u8) -> Vec<u8> {
-    format!("{}{:02}", KEY_PREFIXES[usize::from(id) % KEY_PREFIXES.len()], id).into_bytes()
+    format!(
+        "{}{:02}",
+        KEY_PREFIXES[usize::from(id) % KEY_PREFIXES.len()],
+        id
+    )
+    .into_bytes()
 }
 
 /// Every value is unique (it encodes its key and seqno), so reading a stale or
@@ -61,11 +66,18 @@ fn value(key_id: u8, seqno: SeqNo, len: u16) -> Vec<u8> {
 
 #[derive(Clone, Debug)]
 enum Op {
-    Insert { key: u8, len: u16 },
-    Remove { key: u8 },
+    Insert {
+        key: u8,
+        len: u16,
+    },
+    Remove {
+        key: u8,
+    },
     /// Weak (single) delete; only applied when its semantics are well-defined
     /// (see `Model::can_weak_delete`), otherwise turned into a normal remove.
-    RemoveWeak { key: u8 },
+    RemoveWeak {
+        key: u8,
+    },
     /// Seal the active memtable without flushing it
     Rotate,
     /// `flush_active_memtable`: a no-op if the active memtable is empty, even
@@ -76,14 +88,21 @@ enum Op {
     CompactLeveled,
     MajorCompact,
     /// Bulk ingestion; keys are sorted and deduplicated before use
-    Ingest { items: Vec<(u8, Option<u16>)> },
+    Ingest {
+        items: Vec<(u8, Option<u16>)>,
+    },
     TakeSnapshot,
-    ReleaseSnapshot { idx: usize },
+    ReleaseSnapshot {
+        idx: usize,
+    },
     /// Drop super versions no live snapshot can read anymore
     Prune,
     Reopen,
     Clear,
-    CheckRange { lo: Bound<u8>, hi: Bound<u8> },
+    CheckRange {
+        lo: Bound<u8>,
+        hi: Bound<u8>,
+    },
 }
 
 fn value_len() -> impl Strategy<Value = u16> {
@@ -180,7 +199,11 @@ impl TreeSetup {
         CompressionType::None
     }
 
-    fn open(&self, path: &Path, provider: Arc<IoSuperVersionSetProvider>) -> lsm_tree::Result<AnyTree> {
+    fn open(
+        &self,
+        path: &Path,
+        provider: Arc<IoSuperVersionSetProvider>,
+    ) -> lsm_tree::Result<AnyTree> {
         let compression = self.compression();
 
         let filter = if self.bloom {
@@ -445,7 +468,13 @@ impl Harness {
             Op::FlushAll => {
                 let durable = self.current();
                 let watermark = self.watermark();
-                io(flush_all(&self.provider, &mut self.persister, &self.tree, &self.seqno, watermark))?;
+                io(flush_all(
+                    &self.provider,
+                    &mut self.persister,
+                    &self.tree,
+                    &self.seqno,
+                    watermark,
+                ))?;
                 self.model.durable_watermark = durable;
                 self.model.active_dirty = false;
             }
@@ -504,7 +533,9 @@ impl Harness {
                     || seqno.next(),
                 ))?;
                 if let Some((result, ingestion_seqno)) = result {
-                    io(self.provider.register_flush(&mut self.persister, result, ingestion_seqno))?;
+                    io(self
+                        .provider
+                        .register_flush(&mut self.persister, result, ingestion_seqno))?;
                 }
 
                 // finish() allocates the ingestion seqno (and others for the
@@ -542,7 +573,9 @@ impl Harness {
             }
             Op::Clear => {
                 let version_seqno = self.seqno.next();
-                io(self.provider.clear(&mut self.persister, &self.tree, version_seqno))?;
+                io(self
+                    .provider
+                    .clear(&mut self.persister, &self.tree, version_seqno))?;
 
                 // Snapshots taken before the clear still see the old data
                 let keys: Vec<u8> = self.model.history.keys().copied().collect();
@@ -567,7 +600,12 @@ impl Harness {
         v
     }
 
-    fn check_range(&self, read_seqno: SeqNo, lo: Bound<u8>, hi: Bound<u8>) -> Result<(), TestCaseError> {
+    fn check_range(
+        &self,
+        read_seqno: SeqNo,
+        lo: Bound<u8>,
+        hi: Bound<u8>,
+    ) -> Result<(), TestCaseError> {
         let lo = lo.map(key);
         let hi = hi.map(key);
 
@@ -596,7 +634,13 @@ impl Harness {
 
         let mut rev = collect(self.tree.range(range.clone(), read_seqno, None).rev())?;
         rev.reverse();
-        prop_assert_eq!(&rev, &expected, "reverse range {:?} @ {}", range, read_seqno);
+        prop_assert_eq!(
+            &rev,
+            &expected,
+            "reverse range {:?} @ {}",
+            range,
+            read_seqno
+        );
 
         Ok(())
     }
@@ -604,8 +648,10 @@ impl Harness {
     fn check(&self) -> Result<(), TestCaseError> {
         for read_seqno in self.read_seqnos() {
             let expected = self.model.view(read_seqno);
-            let expected_vec: Vec<Kv> =
-                expected.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let expected_vec: Vec<Kv> = expected
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
 
             // Full scans, both directions
             let fwd = collect(self.tree.iter(read_seqno, None))?;
@@ -651,7 +697,12 @@ impl Harness {
 
             // First/last
             let first = collect(self.tree.first_key_value(read_seqno, None).into_iter())?;
-            prop_assert_eq!(first.first(), expected_vec.first(), "first @ {}", read_seqno);
+            prop_assert_eq!(
+                first.first(),
+                expected_vec.first(),
+                "first @ {}",
+                read_seqno
+            );
             let last = collect(self.tree.last_key_value(read_seqno, None).into_iter())?;
             prop_assert_eq!(last.first(), expected_vec.last(), "last @ {}", read_seqno);
 

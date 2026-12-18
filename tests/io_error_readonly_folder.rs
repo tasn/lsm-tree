@@ -86,7 +86,12 @@ fn run(blob: bool, folder_name: &str) -> lsm_tree::Result<()> {
     }
 
     let seqno = &workload.seqno;
-    let flush = flush_all(&workload.provider, &mut workload.persister, &workload.tree, seqno);
+    let flush = flush_all(
+        &workload.provider,
+        &mut workload.persister,
+        &workload.tree,
+        seqno,
+    );
     let compact = workload.provider.compact(
         &mut workload.persister,
         &workload.tree,
@@ -99,9 +104,10 @@ fn run(blob: bool, folder_name: &str) -> lsm_tree::Result<()> {
         ingestion.write("zz-ingested", "z".repeat(300))?;
         let (provider, tree) = (&workload.provider, &workload.tree);
         let persister = &mut workload.persister;
-        if let Some((result, ingestion_seqno)) = ingestion
-            .finish(|| flush_all(provider, persister, tree, seqno), || seqno.next())?
-        {
+        if let Some((result, ingestion_seqno)) = ingestion.finish(
+            || flush_all(provider, persister, tree, seqno),
+            || seqno.next(),
+        )? {
             provider.register_flush(persister, result, ingestion_seqno)?;
         }
         Ok::<_, lsm_tree::Error>(())
@@ -126,7 +132,12 @@ fn run(blob: bool, folder_name: &str) -> lsm_tree::Result<()> {
     assert_eq!(expected, scan(&workload.tree)?);
 
     // Works again once the folder is writable
-    flush_all(&workload.provider, &mut workload.persister, &workload.tree, &workload.seqno)?;
+    flush_all(
+        &workload.provider,
+        &mut workload.persister,
+        &workload.tree,
+        &workload.seqno,
+    )?;
     workload.provider.compact(
         &mut workload.persister,
         &workload.tree,

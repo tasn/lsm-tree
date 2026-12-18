@@ -91,8 +91,13 @@ fn flush_and_recover(
     let expected = workload.model.live_view();
     let seqno = &workload.seqno;
 
-    flush_all(&workload.provider, &mut workload.persister, &workload.tree, seqno)
-        .unwrap_or_else(|e| panic!("{what}: final flush failed: {e:?}"));
+    flush_all(
+        &workload.provider,
+        &mut workload.persister,
+        &workload.tree,
+        seqno,
+    )
+    .unwrap_or_else(|e| panic!("{what}: final flush failed: {e:?}"));
     workload
         .provider
         .compact(
@@ -132,7 +137,9 @@ fn clean_failures(blob: bool) -> lsm_tree::Result<()> {
                 let (kind, result) = workload.step(&mut rng, |_| Ok(()));
                 if let Err(e) = result {
                     assert!(
-                        !failed && kind == StepKind::Persisting && workload.persister.count == fail_at,
+                        !failed
+                            && kind == StepKind::Persisting
+                            && workload.persister.count == fail_at,
                         "{what}: unexpected error in op #{op}: {e:?}",
                     );
                     failed = true;
@@ -199,7 +206,13 @@ fn ambiguous_failures(blob: bool) -> lsm_tree::Result<()> {
             flush_all(&provider, &mut persister, &tree, &seqno)
                 .unwrap_or_else(|e| panic!("{what}: flush after recovery failed: {e:?}"));
             provider
-                .compact(&mut persister, &tree, Arc::new(Major::new(1_024)), seqno.next(), seqno.get() - 1)
+                .compact(
+                    &mut persister,
+                    &tree,
+                    Arc::new(Major::new(1_024)),
+                    seqno.next(),
+                    seqno.get() - 1,
+                )
                 .unwrap_or_else(|e| panic!("{what}: compaction after recovery failed: {e:?}"));
         }
     }

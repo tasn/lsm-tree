@@ -27,7 +27,11 @@ fn ingest(
         }
     }
     if let Some((result, ingestion_seqno)) = ingestion.finish(
-        || provider.flush_active_memtable(tree, seqno.next(), 0).map(|_| ()),
+        || {
+            provider
+                .flush_active_memtable(tree, seqno.next(), 0)
+                .map(|_| ())
+        },
         || seqno.next(),
     )? {
         provider.register_flush(result, ingestion_seqno);

@@ -5,8 +5,8 @@
 use lsm_tree::{
     compaction::{Leveled, Major},
     config::BlockSizePolicy,
-    AbstractTree, AnyTree, Config, IoSuperVersionSetProvider, KvSeparationOptions,
-    RawVersionData, SeqNo, SequenceNumberCounter, VersionEditPersister,
+    AbstractTree, AnyTree, Config, IoSuperVersionSetProvider, KvSeparationOptions, RawVersionData,
+    SeqNo, SequenceNumberCounter, VersionEditPersister,
 };
 use rand::{rngs::StdRng, Rng};
 use std::{
@@ -194,7 +194,10 @@ impl<P: VersionEditPersister<Error = lsm_tree::Error>> Workload<P> {
                 self.model.active_dirty = false;
                 (StepKind::MemtableOnly, Ok(()))
             }
-            n => (StepKind::Persisting, self.persisting_step(n, rng, pre, &mut allow)),
+            n => (
+                StepKind::Persisting,
+                self.persisting_step(n, rng, pre, &mut allow),
+            ),
         }
     }
 
@@ -287,9 +290,10 @@ impl<P: VersionEditPersister<Error = lsm_tree::Error>> Workload<P> {
                 }
                 let (provider, tree, seqno) = (&self.provider, &self.tree, &self.seqno);
                 let persister = &mut self.persister;
-                if let Some((result, ingestion_seqno)) = ingestion
-                    .finish(|| flush_all(provider, persister, tree, seqno), || seqno.next())?
-                {
+                if let Some((result, ingestion_seqno)) = ingestion.finish(
+                    || flush_all(provider, persister, tree, seqno),
+                    || seqno.next(),
+                )? {
                     self.provider
                         .register_flush(&mut self.persister, result, ingestion_seqno)?;
                 }
