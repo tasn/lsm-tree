@@ -114,11 +114,15 @@ impl<'a, I: Iterator<Item = Item>, F: StreamFilter + 'a> CompactionStream<'a, I,
     }
 
     /// Drains the remaining versions of the given key.
-    fn drain_key(&mut self, key: &UserKey) -> crate::Result<()> {
+    ///
+    /// If `stop_at_tombstone` is set, stops before the next tombstone (of any kind) of the key,
+    /// which then goes through the regular GC logic.
+    fn drain_key(&mut self, key: &UserKey, stop_at_tombstone: bool) -> crate::Result<()> {
         loop {
             let Some(next) = self.inner.next_if(|kv| {
                 if let Ok(kv) = kv {
-                    let expired = kv.key.user_key == key;
+                    let expired =
+                        kv.key.user_key == key && !(stop_at_tombstone && kv.is_tombstone());
 
                     if expired {
                         if let Some(watcher) = &mut self.dropped_callback {
@@ -190,14 +194,17 @@ impl<'a, I: Iterator<Item = Item>, F: StreamFilter + 'a> Iterator for Compaction
                     // ...
                 } else if peeked.key.seqno < self.gc_seqno_threshold {
                     if head.key.value_type == ValueType::Tombstone && self.evict_tombstones {
-                        fail_iter!(self.drain_key(&head.key.user_key));
+                        fail_iter!(self.drain_key(&head.key.user_key, false));
                         continue;
                     }
 
                     // NOTE: If next item is an actual value, and current value is weak tombstone,
                     // both cancel each other out
                     if head.key.value_type == ValueType::WeakTombstone
-                        && peeked.key.value_type == ValueType::Value
+                        && matches!(
+                            peeked.key.value_type,
+                            ValueType::Value | ValueType::Indirection
+                        )
                     {
                         // A weak tombstone only cancels out the single value directly
                         // below it. Anything older (e.g. a strong tombstone) must keep
@@ -216,7 +223,18 @@ impl<'a, I: Iterator<Item = Item>, F: StreamFilter + 'a> Iterator for Compaction
 
                     // NOTE: Next item is expired,
                     // so the tail of this user key is entirely expired, so drain it all
-                    fail_iter!(self.drain_key(&head.key.user_key));
+                    //
+                    // IMPORTANT: Unless the head is a (strong) tombstone, or we are evicting
+                    // tombstones anyway, keep the next tombstone below the head:
+                    // A value can still be cancelled out by a weak tombstone (that is newer,
+                    // possibly not even written yet, or in a table that is not part of this
+                    // compaction), and a weak tombstone only cancels out a single value.
+                    // The tombstone below then needs to keep shadowing older versions, which may
+                    // live in tables that are not part of this compaction.
+                    let stop_at_tombstone =
+                        head.key.value_type != ValueType::Tombstone && !self.evict_tombstones;
+
+                    fail_iter!(self.drain_key(&head.key.user_key, stop_at_tombstone));
                 }
             } else if head.is_tombstone() && self.evict_tombstones {
                 continue;
@@ -438,11 +456,94 @@ mod tests {
           "a", "", "T",
         ];
 
+        // NOTE: The tombstone is kept, because the value may still be cancelled out by a weak
+        // tombstone, and the tombstone may shadow older versions in other tables
         let iter = vec.iter().cloned().map(Ok);
         let mut iter = CompactionStream::new(iter, 999);
 
         assert_eq!(
             InternalValue::from_components(*b"a", *b"val", 999, ValueType::Value),
+            iter.next().unwrap()?,
+        );
+        assert_eq!(
+            InternalValue::from_components(*b"a", *b"", 998, ValueType::Tombstone),
+            iter.next().unwrap()?,
+        );
+        iter_closed!(iter);
+
+        // In the last level, there is nothing below to shadow
+        let iter = vec.iter().cloned().map(Ok);
+        let mut iter = CompactionStream::new(iter, 999).evict_tombstones(true);
+
+        assert_eq!(
+            InternalValue::from_components(*b"a", *b"val", 999, ValueType::Value),
+            iter.next().unwrap()?,
+        );
+        iter_closed!(iter);
+
+        Ok(())
+    }
+
+    #[test]
+    #[expect(clippy::unwrap_used)]
+    fn compaction_stream_value_below_weak_tombstone_keeps_tombstone() -> crate::Result<()> {
+        // W cannot cancel V yet (V is not below the watermark), but T is
+        #[rustfmt::skip]
+        let vec = stream![
+          "a", "", "W",
+          "a", "new", "V",
+          "a", "", "T",
+        ];
+
+        let iter = vec.iter().cloned().map(Ok);
+        let iter = CompactionStream::new(iter, 998);
+        let out = iter.collect::<crate::Result<Vec<_>>>()?;
+
+        // T must survive, otherwise once W cancels V, older versions of "a" in other
+        // tables are resurrected
+        assert_eq!(
+            vec![
+                InternalValue::from_components(*b"a", *b"", 999, ValueType::WeakTombstone),
+                InternalValue::from_components(*b"a", *b"new", 998, ValueType::Value),
+                InternalValue::from_components(*b"a", *b"", 997, ValueType::Tombstone),
+            ],
+            out,
+        );
+
+        // Later, W cancels V, and T keeps shadowing the old value
+        let mut later = out;
+        later.push(InternalValue::from_components(
+            *b"a",
+            *b"old",
+            996,
+            ValueType::Value,
+        ));
+        let iter = later.into_iter().map(Ok);
+        let mut iter = CompactionStream::new(iter, 1_000);
+
+        assert_eq!(
+            InternalValue::from_components(*b"a", *b"", 997, ValueType::Tombstone),
+            iter.next().unwrap()?,
+        );
+        iter_closed!(iter);
+
+        Ok(())
+    }
+
+    #[test]
+    #[expect(clippy::unwrap_used)]
+    fn compaction_stream_weak_tombstone_cancels_indirection() -> crate::Result<()> {
+        let vec = vec![
+            InternalValue::from_components(*b"a", *b"", 999, ValueType::WeakTombstone),
+            InternalValue::from_components(*b"a", *b"vhandle", 998, ValueType::Indirection),
+            InternalValue::from_components(*b"a", *b"", 997, ValueType::Tombstone),
+        ];
+
+        let iter = vec.iter().cloned().map(Ok);
+        let mut iter = CompactionStream::new(iter, 1_000);
+
+        assert_eq!(
+            InternalValue::from_components(*b"a", *b"", 997, ValueType::Tombstone),
             iter.next().unwrap()?,
         );
         iter_closed!(iter);
