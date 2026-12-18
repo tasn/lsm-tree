@@ -121,6 +121,12 @@ pub fn fsync_directory(path: &Path) -> std::io::Result<()> {
     let file = std::fs::File::open(path)?;
     debug_assert!(file.metadata()?.is_dir());
 
+    // NOTE: Miri cannot fsync directories, skip it so tests that write files
+    // can run under Miri
+    if cfg!(miri) {
+        return Ok(());
+    }
+
     file.sync_all()
 }
 
