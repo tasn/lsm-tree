@@ -25,16 +25,17 @@
 //! (it is still in the page cache). Simulating power loss needs a filesystem
 //! that drops unsynced writes (e.g. LazyFS or dm-flakey).
 
+mod common;
+
+use common::{flush_all, recover, scan, tree_path, View, Workload, KEY_COUNT};
 use lsm_tree::{
     coding::{Decode, Encode},
-    compaction::{Leveled, Major},
-    config::BlockSizePolicy,
-    AbstractTree, AnyTree, Config, IoSuperVersionSetProvider, KvSeparationOptions,
-    RawVersionData, SeqNo, SequenceNumberCounter, VersionEdit, VersionEditPersister,
+    compaction::Major,
+    AbstractTree, RawVersionData, SequenceNumberCounter, VersionEdit, VersionEditPersister,
 };
-use rand::{rngs::StdRng, Rng, SeedableRng};
+use rand::{rngs::StdRng, SeedableRng};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs::{File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -49,42 +50,10 @@ const ENV_CRASH_AT: &str = "LSM_CRASH_CHILD_CRASH_AT";
 const ENV_CRASH_AFTER: &str = "LSM_CRASH_CHILD_CRASH_AFTER";
 
 const OP_COUNT: usize = 40;
-const KEY_COUNT: u32 = 24;
-
-type View = BTreeMap<String, String>;
-
-fn tree_path(dir: &Path) -> PathBuf {
-    dir.join("tree")
-}
 
 fn edit_log_path(dir: &Path) -> PathBuf {
     dir.join("edits.log")
 }
-
-fn open_tree(dir: &Path, blob: bool, provider: Arc<IoSuperVersionSetProvider>) -> lsm_tree::Result<AnyTree> {
-    Config::new(tree_path(dir), provider)
-        .data_block_size_policy(BlockSizePolicy::all(256))
-        .with_kv_separation(blob.then(|| {
-            KvSeparationOptions::default()
-                .separation_threshold(64)
-                .file_target_size(2_048)
-                .staleness_threshold(0.1)
-                .age_cutoff(1.0)
-        }))
-        .open()
-}
-
-fn leveled() -> Arc<Leveled> {
-    Arc::new(
-        Leveled::default()
-            .with_l0_threshold(2)
-            .with_table_target_size(1_024),
-    )
-}
-
-// ---------------------------------------------------------------------------
-// Edit log
-// ---------------------------------------------------------------------------
 
 /// Appends length-prefixed, encoded version edits to a file, and fsyncs
 struct LogPersister {
@@ -147,39 +116,6 @@ fn read_edit_log(path: &Path) -> lsm_tree::Result<RawVersionData> {
     Ok(raw)
 }
 
-// ---------------------------------------------------------------------------
-// Model
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Default)]
-struct Model {
-    /// Every version per key, in ascending seqno order (`None` = tombstone)
-    history: BTreeMap<String, Vec<(SeqNo, Option<String>)>>,
-
-    /// All writes with seqno < this survive a crash
-    durable: SeqNo,
-
-    /// Whether the active memtable has any writes
-    active_dirty: bool,
-}
-
-impl Model {
-    fn write(&mut self, key: String, seqno: SeqNo, value: Option<String>) {
-        self.history.entry(key).or_default().push((seqno, value));
-    }
-
-    /// What recovery must return, if nothing else happens
-    fn durable_view(&self) -> View {
-        self.history
-            .iter()
-            .filter_map(|(k, versions)| {
-                let latest = versions.iter().rev().find(|(s, _)| *s < self.durable)?;
-                latest.1.clone().map(|v| (k.clone(), v))
-            })
-            .collect()
-    }
-}
-
 fn encode_states(states: &[View]) -> String {
     let mut out = String::new();
     for state in states {
@@ -206,7 +142,7 @@ fn decode_states(s: &str) -> Vec<View> {
 }
 
 /// Atomically records the allowed recovery states for the next operation
-fn write_allowed_states(dir: &Path, states: &[View]) -> std::io::Result<()> {
+fn write_allowed_states(dir: &Path, states: &[View]) -> lsm_tree::Result<()> {
     let tmp = dir.join("allowed.tmp");
     let mut f = File::create(&tmp)?;
     f.write_all(encode_states(states).as_bytes())?;
@@ -219,209 +155,27 @@ fn write_allowed_states(dir: &Path, states: &[View]) -> std::io::Result<()> {
 // Child: runs the workload
 // ---------------------------------------------------------------------------
 
-struct Child {
-    dir: PathBuf,
-    tree: AnyTree,
-    provider: Arc<IoSuperVersionSetProvider>,
-    persister: LogPersister,
-    seqno: SequenceNumberCounter,
-    model: Model,
-}
-
-fn flush_all(
-    provider: &IoSuperVersionSetProvider,
-    persister: &mut LogPersister,
-    tree: &AnyTree,
-    seqno: &SequenceNumberCounter,
-) -> lsm_tree::Result<()> {
-    provider.rotate_active_memtable(tree);
-    if tree.sealed_memtable_count() > 0 {
-        let gc_watermark = seqno.get().saturating_sub(1);
-        if let Some(result) = tree.flush(gc_watermark)? {
-            provider.register_flush(persister, result, seqno.next())?;
-        }
-    }
-    Ok(())
-}
-
-impl Child {
-    fn gc_watermark(&self) -> SeqNo {
-        self.seqno.get().saturating_sub(1)
-    }
-
-    fn allow(&self, states: &[View]) -> lsm_tree::Result<()> {
-        Ok(write_allowed_states(&self.dir, states)?)
-    }
-
-    fn step(&mut self, rng: &mut StdRng) -> lsm_tree::Result<()> {
-        let pre = self.model.durable_view();
-
-        match rng.random_range(0..100) {
-            // Writes only touch the memtable, nothing is persisted
-            0..=54 => {
-                let key = format!("k{:02}", rng.random_range(0..KEY_COUNT));
-                let seqno = self.seqno.next();
-                if rng.random_bool(0.8) {
-                    let len = if rng.random_bool(0.3) { 200 } else { 10 };
-                    let mut value = format!("{key}@{seqno}:");
-                    while value.len() < len {
-                        value.push('x');
-                    }
-                    self.tree.insert(key.as_str(), value.as_str(), seqno);
-                    self.model.write(key, seqno, Some(value));
-                } else {
-                    self.tree.remove(key.as_str(), seqno);
-                    self.model.write(key, seqno, None);
-                }
-                self.model.active_dirty = true;
-            }
-            55..=57 => {
-                self.provider.rotate_active_memtable(&self.tree);
-                self.model.active_dirty = false;
-            }
-            58..=69 => {
-                let mut post = self.model.clone();
-                post.durable = self.seqno.get();
-                post.active_dirty = false;
-                self.allow(&[pre, post.durable_view()])?;
-
-                flush_all(&self.provider, &mut self.persister, &self.tree, &self.seqno)?;
-                self.model = post;
-            }
-            70..=76 => {
-                // Only flushes anything if the active memtable has data
-                let mut post = self.model.clone();
-                if post.active_dirty {
-                    post.durable = self.seqno.get();
-                    post.active_dirty = false;
-                }
-                self.allow(&[pre, post.durable_view()])?;
-
-                let watermark = self.gc_watermark();
-                self.provider.flush_active_memtable(
-                    &mut self.persister,
-                    &self.tree,
-                    self.seqno.next(),
-                    watermark,
-                )?;
-                self.model = post;
-            }
-            77..=86 => {
-                self.allow(&[pre])?;
-                let watermark = self.gc_watermark();
-                self.provider.compact(
-                    &mut self.persister,
-                    &self.tree,
-                    leveled(),
-                    self.seqno.next(),
-                    watermark,
-                )?;
-                self.provider.prune(self.gc_watermark());
-            }
-            87..=90 => {
-                self.allow(&[pre])?;
-                let watermark = self.gc_watermark();
-                self.provider.compact(
-                    &mut self.persister,
-                    &self.tree,
-                    Arc::new(Major::new(1_024)),
-                    self.seqno.next(),
-                    watermark,
-                )?;
-                self.provider.prune(self.gc_watermark());
-            }
-            91..=97 => {
-                let items: BTreeMap<String, Option<String>> = (0..rng.random_range(1..8))
-                    .map(|_| {
-                        let key = format!("k{:02}", rng.random_range(0..KEY_COUNT));
-                        let value = rng
-                            .random_bool(0.8)
-                            .then(|| format!("{key}@ingest{}", self.seqno.get()));
-                        (key, value)
-                    })
-                    .collect();
-
-                // Ingestion first flushes the memtables (one edit), then
-                // registers the ingested tables (another edit)
-                let before = self.seqno.get();
-                let mut flushed = self.model.clone();
-                flushed.durable = before;
-                flushed.active_dirty = false;
-                let mut post = flushed.clone();
-                for (k, v) in &items {
-                    post.write(k.clone(), before, v.clone());
-                }
-                post.durable = before + 1;
-                self.allow(&[pre, flushed.durable_view(), post.durable_view()])?;
-
-                let mut ingestion = self.tree.ingestion()?;
-                for (k, v) in &items {
-                    match v {
-                        Some(v) => ingestion.write(k.as_str(), v.as_str())?,
-                        None => ingestion.write_tombstone(k.as_str())?,
-                    }
-                }
-                let (provider, tree, seqno) = (&self.provider, &self.tree, &self.seqno);
-                let persister = &mut self.persister;
-                if let Some((result, ingestion_seqno)) = ingestion
-                    .finish(|| flush_all(provider, persister, tree, seqno), || seqno.next())?
-                {
-                    self.provider
-                        .register_flush(&mut self.persister, result, ingestion_seqno)?;
-                }
-
-                post.durable = self.seqno.get();
-                self.model = post;
-            }
-            _ => {
-                let mut post = self.model.clone();
-                let version_seqno = self.seqno.next();
-                let keys: Vec<String> = post.history.keys().cloned().collect();
-                for k in keys {
-                    post.write(k, version_seqno, None);
-                }
-                post.durable = self.seqno.get();
-                post.active_dirty = false;
-                self.allow(&[pre, post.durable_view()])?;
-
-                self.provider
-                    .clear(&mut self.persister, &self.tree, version_seqno)?;
-                self.model = post;
-            }
-        }
-
-        Ok(())
-    }
-}
-
 fn run_child(dir: &Path) -> lsm_tree::Result<()> {
     let env = |k: &str| std::env::var(k).expect("missing child env var");
     let seed: u64 = env(ENV_SEED).parse().expect("seed");
     let blob = env(ENV_BLOB) == "1";
-    let crash_at: Option<usize> = std::env::var(ENV_CRASH_AT).ok().map(|s| s.parse().expect("crash_at"));
+    let crash_at: Option<usize> = std::env::var(ENV_CRASH_AT)
+        .ok()
+        .map(|s| s.parse().expect("crash_at"));
     let crash_after = std::env::var(ENV_CRASH_AFTER).is_ok();
 
-    let provider = Arc::new(IoSuperVersionSetProvider::new());
-    let tree = open_tree(dir, blob, provider.clone())?;
     let persister = LogPersister::open(&edit_log_path(dir), crash_at, crash_after)?;
-
-    let mut child = Child {
-        dir: dir.to_owned(),
-        tree,
-        provider,
-        persister,
-        seqno: SequenceNumberCounter::default(),
-        model: Model::default(),
-    };
+    let mut workload = Workload::new(dir, blob, persister)?;
 
     let mut rng = StdRng::seed_from_u64(seed);
     for _ in 0..OP_COUNT {
-        child.step(&mut rng)?;
+        let (_, result) = workload.step(&mut rng, |states| write_allowed_states(dir, states));
+        result?;
     }
 
     // Completed without crashing
-    child.allow(&[child.model.durable_view()])?;
-    std::fs::write(dir.join("persist_count"), child.persister.count.to_string())?;
+    write_allowed_states(dir, &[workload.model.durable_view()])?;
+    std::fs::write(dir.join("persist_count"), workload.persister.count.to_string())?;
 
     Ok(())
 }
@@ -439,7 +193,12 @@ fn crash_child() -> lsm_tree::Result<()> {
 // Parent: crashes children and verifies recovery
 // ---------------------------------------------------------------------------
 
-fn spawn_child(dir: &Path, seed: u64, blob: bool, crash: Option<(usize, bool)>) -> std::process::ExitStatus {
+fn spawn_child(
+    dir: &Path,
+    seed: u64,
+    blob: bool,
+    crash: Option<(usize, bool)>,
+) -> std::process::ExitStatus {
     let mut cmd = Command::new(std::env::current_exe().expect("current exe"));
     cmd.args(["--exact", "crash_child", "--nocapture", "--test-threads", "1"])
         .env(ENV_DIR, dir)
@@ -458,20 +217,6 @@ fn spawn_child(dir: &Path, seed: u64, blob: bool, crash: Option<(usize, bool)>) 
     cmd.status().expect("failed to spawn child")
 }
 
-fn scan(tree: &AnyTree) -> lsm_tree::Result<View> {
-    use lsm_tree::Guard;
-
-    tree.iter(SeqNo::MAX, None)
-        .map(|guard| {
-            let (k, v) = guard.into_inner()?;
-            Ok((
-                String::from_utf8(k.to_vec()).expect("utf8"),
-                String::from_utf8(v.to_vec()).expect("utf8"),
-            ))
-        })
-        .collect()
-}
-
 /// Truncates every file that the persisted version does not reference, as if
 /// the crash happened halfway through writing it
 fn truncate_unreferenced(dir: &Path, raw: &RawVersionData) -> std::io::Result<()> {
@@ -488,18 +233,14 @@ fn truncate_unreferenced(dir: &Path, raw: &RawVersionData) -> std::io::Result<()
             let name = entry.file_name().to_string_lossy().to_string();
             if !referenced.contains(&name) {
                 let len = entry.metadata()?.len();
-                OpenOptions::new().write(true).open(entry.path())?.set_len(len / 2)?;
+                OpenOptions::new()
+                    .write(true)
+                    .open(entry.path())?
+                    .set_len(len / 2)?;
             }
         }
     }
     Ok(())
-}
-
-fn recover(dir: &Path, blob: bool, raw: &RawVersionData) -> lsm_tree::Result<(AnyTree, Arc<IoSuperVersionSetProvider>)> {
-    let provider = Arc::new(IoSuperVersionSetProvider::new());
-    let tree = open_tree(dir, blob, provider.clone())?;
-    provider.hydrate(&tree, raw)?;
-    Ok((tree, provider))
 }
 
 fn verify_crash(dir: &Path, blob: bool, what: &str) -> lsm_tree::Result<()> {
@@ -508,8 +249,8 @@ fn verify_crash(dir: &Path, blob: bool, what: &str) -> lsm_tree::Result<()> {
 
     truncate_unreferenced(dir, &raw)?;
 
-    let (tree, provider) = recover(dir, blob, &raw)
-        .unwrap_or_else(|e| panic!("{what}: recovery failed: {e:?}"));
+    let (tree, provider) =
+        recover(dir, blob, &raw).unwrap_or_else(|e| panic!("{what}: recovery failed: {e:?}"));
     let recovered = scan(&tree).unwrap_or_else(|e| panic!("{what}: scan failed: {e:?}"));
     assert!(
         allowed.contains(&recovered),
@@ -523,7 +264,8 @@ fn verify_crash(dir: &Path, blob: bool, what: &str) -> lsm_tree::Result<()> {
     let mut expected = recovered;
     for i in 0..20 {
         let key = format!("k{:02}", i % KEY_COUNT);
-        let value = format!("{key}@after-crash-{i}:{}", "y".repeat(if i % 3 == 0 { 200 } else { 5 }));
+        let len = if i % 3 == 0 { 200 } else { 5 };
+        let value = format!("{key}@after-crash-{i}:{}", "y".repeat(len));
         tree.insert(key.as_str(), value.as_str(), seqno.next());
         expected.insert(key, value);
         if i % 7 == 6 {
@@ -534,7 +276,13 @@ fn verify_crash(dir: &Path, blob: bool, what: &str) -> lsm_tree::Result<()> {
     flush_all(&provider, &mut persister, &tree, &seqno)
         .unwrap_or_else(|e| panic!("{what}: flush after recovery failed: {e:?}"));
     provider
-        .compact(&mut persister, &tree, Arc::new(Major::new(1_024)), seqno.next(), seqno.get() - 1)
+        .compact(
+            &mut persister,
+            &tree,
+            Arc::new(Major::new(1_024)),
+            seqno.next(),
+            seqno.get() - 1,
+        )
         .unwrap_or_else(|e| panic!("{what}: compaction after recovery failed: {e:?}"));
     assert_eq!(expected, scan(&tree)?, "{what}: after writing to the recovered tree");
 
