@@ -28,3 +28,14 @@ pub trait Decode {
     where
         Self: Sized;
 }
+
+/// Upper bound for preallocating collections whose length was decoded from untrusted input.
+const MAX_PREALLOCATION: usize = 1_024;
+
+/// Caps a decoded length before it is used to preallocate a collection.
+///
+/// A corrupted length must not be able to request an absurd amount of memory (which
+/// aborts the process) before decoding fails; larger collections grow while decoding.
+pub(crate) fn bounded_capacity(len: usize) -> usize {
+    len.min(MAX_PREALLOCATION)
+}

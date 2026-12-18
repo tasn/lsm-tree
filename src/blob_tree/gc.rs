@@ -119,8 +119,10 @@ impl crate::coding::Decode for FragmentationMap {
         use byteorder::{ReadBytesExt, LE};
 
         let len = reader.read_u32::<LE>()?;
-        let mut map =
-            crate::HashMap::with_capacity_and_hasher(len as usize, rustc_hash::FxBuildHasher);
+        let mut map = crate::HashMap::with_capacity_and_hasher(
+            crate::coding::bounded_capacity(len as usize),
+            rustc_hash::FxBuildHasher,
+        );
 
         for _ in 0..len {
             let id = reader.read_u64::<LE>()?;

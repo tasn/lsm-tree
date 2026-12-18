@@ -167,7 +167,7 @@ impl Decode for EditRecord {
                 let level = reader.read_u32_varint()? as usize;
                 let cnt = reader.read_u32_varint()? as usize;
 
-                let mut tables = Vec::with_capacity(cnt);
+                let mut tables = Vec::with_capacity(crate::coding::bounded_capacity(cnt));
 
                 for _ in 0..cnt {
                     let id = reader.read_u64_varint()?;
@@ -192,7 +192,7 @@ impl Decode for EditRecord {
             0x01 => {
                 let cnt = reader.read_u32_varint()? as usize;
 
-                let mut blob_files = Vec::with_capacity(cnt);
+                let mut blob_files = Vec::with_capacity(crate::coding::bounded_capacity(cnt));
 
                 for _ in 0..cnt {
                     let id = reader.read_u64_varint()?;
@@ -211,7 +211,7 @@ impl Decode for EditRecord {
             0x02 => {
                 let cnt = reader.read_u32_varint()? as usize;
 
-                let mut tables = Vec::with_capacity(cnt);
+                let mut tables = Vec::with_capacity(crate::coding::bounded_capacity(cnt));
 
                 for _ in 0..cnt {
                     tables.push(reader.read_u64_varint()?);
@@ -223,7 +223,7 @@ impl Decode for EditRecord {
                 let dst_lvl = reader.read_u32_varint()? as usize;
                 let cnt = reader.read_u32_varint()? as usize;
 
-                let mut tables = Vec::with_capacity(cnt);
+                let mut tables = Vec::with_capacity(crate::coding::bounded_capacity(cnt));
 
                 for _ in 0..cnt {
                     tables.push(reader.read_u64_varint()?);
@@ -233,7 +233,7 @@ impl Decode for EditRecord {
             }
             0x04 => {
                 let cnt = reader.read_u32_varint()? as usize;
-                let mut ids = Vec::with_capacity(cnt);
+                let mut ids = Vec::with_capacity(crate::coding::bounded_capacity(cnt));
 
                 for _ in 0..cnt {
                     ids.push(reader.read_u64_varint()?);
@@ -282,7 +282,7 @@ impl Decode for VersionEdit {
     {
         let count = reader.read_u64_varint()? as usize;
 
-        let mut recs = Vec::with_capacity(count);
+        let mut recs = Vec::with_capacity(crate::coding::bounded_capacity(count));
 
         for _ in 0..count {
             recs.push(EditRecord::decode_from(reader)?);
