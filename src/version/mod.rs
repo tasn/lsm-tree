@@ -245,13 +245,15 @@ impl Version {
                             })
                             .collect::<crate::Result<Vec<_>>>()?;
 
-                        Ok(Arc::new(
-                            #[expect(
-                                clippy::expect_used,
-                                reason = "empty runs should not exist, so there should not be any empty persisted runs"
-                            )]
-                            Run::new(run_tables).expect("persisted runs should not be empty"),
-                        ))
+                        // NOTE: Empty runs are never persisted, so this is corruption
+                        let run = Run::new(run_tables).ok_or_else(|| {
+                            log::error!(
+                                "Version contains an empty run - maybe the file is corrupted?"
+                            );
+                            crate::Error::Unrecoverable
+                        })?;
+
+                        Ok(Arc::new(run))
                     })
                     .collect::<crate::Result<Vec<_>>>()?;
 
@@ -700,5 +702,28 @@ impl Version {
         self.gc_stats.encode_into(writer)?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::version::recovery::Recovery;
+    use test_log::test;
+
+    #[test]
+    fn version_from_recovery_empty_run_is_error() {
+        let recovery = Recovery {
+            tree_type: crate::TreeType::Standard,
+            curr_version_id: 1,
+            table_ids: vec![vec![vec![]]],
+            blob_file_ids: vec![],
+            gc_stats: crate::blob_tree::FragmentationMap::default(),
+        };
+
+        assert!(matches!(
+            Version::from_recovery(recovery, &[], &[]),
+            Err(crate::Error::Unrecoverable)
+        ));
     }
 }
