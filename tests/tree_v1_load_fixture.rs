@@ -12,7 +12,11 @@ fn tree_load_v1() -> lsm_tree::Result<()> {
     )
     .open();
 
-    matches!(result, Err(lsm_tree::Error::InvalidVersion(1)));
+    assert!(
+        matches!(result, Err(lsm_tree::Error::InvalidVersion(1))),
+        "expected InvalidVersion(1), got {:?}",
+        result.as_ref().err(),
+    );
 
     Ok(())
 }
@@ -28,7 +32,11 @@ fn tree_load_v1_corrupt() -> lsm_tree::Result<()> {
     )
     .open();
 
-    matches!(result, Err(lsm_tree::Error::InvalidVersion(1)));
+    assert!(
+        matches!(result, Err(lsm_tree::Error::InvalidVersion(1))),
+        "expected InvalidVersion(1), got {:?}",
+        result.as_ref().err(),
+    );
 
     Ok(())
 }
