@@ -441,6 +441,27 @@ impl AbstractTree for Tree {
     }
 }
 
+/// Returns an ID that is higher than the ID of every file in the given folder.
+///
+/// Files are named after their ID; other file names are ignored.
+fn next_unused_file_id(folder: &std::path::Path) -> crate::Result<u64> {
+    let mut next = 0;
+
+    for dirent in std::fs::read_dir(folder)? {
+        let dirent = dirent?;
+
+        if let Some(id) = dirent
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u64>().ok())
+        {
+            next = next.max(id.saturating_add(1));
+        }
+    }
+
+    Ok(next)
+}
+
 impl Tree {
     #[doc(hidden)]
     pub fn create_internal_range<'a, K: AsRef<[u8]> + 'a, R: RangeBounds<K> + 'a>(
@@ -661,6 +682,13 @@ impl Tree {
         if need_sync {
             fsync_directory(&config.path)?;
         }
+
+        // IMPORTANT: A crash (or failed flush/compaction) can leave files behind that were
+        // never registered in any persisted version, so their IDs are not known to the version.
+        // New files must never reuse those IDs: tables are created with `create_new`, so a
+        // collision would make every future flush/compaction of this tree fail.
+        table_id_counter.fetch_max(next_unused_file_id(&table_base_folder)?);
+        blob_file_id_counter.fetch_max(next_unused_file_id(&blobs_base_folder)?);
 
         // Check for < 1 MB shards, which may not be able to
         // hold filter blocks, causing high read latencies
