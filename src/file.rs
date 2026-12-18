@@ -15,7 +15,7 @@ pub fn read_exact(file: &File, offset: u64, size: usize) -> std::io::Result<Slic
     // SAFETY: This slice builder starts uninitialized, but we know its length
     //
     // We use read_at/seek_read which give us the number of bytes read
-    // If that number does not match the slice length, the function errors,
+    // If the buffer cannot be filled completely, the function errors,
     // so the (partially) uninitialized buffer is discarded
     //
     // Additionally, generally, block loads furthermore do a checksum check which
@@ -23,34 +23,43 @@ pub fn read_exact(file: &File, offset: u64, size: usize) -> std::io::Result<Slic
     #[expect(unsafe_code, reason = "see safety")]
     let mut builder = unsafe { Slice::builder_unzeroed(size) };
 
-    {
-        let bytes_read: usize;
+    // NOTE: A positional read may return fewer bytes than requested (it is allowed to, e.g.
+    // when interrupted, or on network/FUSE file systems), so keep reading until the buffer is
+    // full; only reaching the end of the file is an error
+    let mut bytes_read = 0;
+
+    while bytes_read < size {
+        let buf = &mut builder[bytes_read..];
+        let pos = offset + bytes_read as u64;
 
         #[cfg(unix)]
-        {
+        let result = {
             use std::os::unix::fs::FileExt;
-
-            bytes_read = file.read_at(&mut builder, offset)?;
-        }
+            file.read_at(buf, pos)
+        };
 
         #[cfg(windows)]
-        {
+        let result = {
             use std::os::windows::fs::FileExt;
-
-            bytes_read = file.seek_read(&mut builder, offset)?;
-        }
+            file.seek_read(buf, pos)
+        };
 
         #[cfg(not(any(unix, windows)))]
-        {
+        let result: std::io::Result<usize> = {
             compile_error!("unsupported platform");
             unimplemented!();
-        }
+        };
 
-        if bytes_read != size {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                format!("read_exact({bytes_read}) at {offset} did not read enough bytes {size}; file has length {}", file.metadata()?.len()),
-            ));
+        match result {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    format!("read_exact({bytes_read}) at {offset} did not read enough bytes {size}; file has length {}", file.metadata()?.len()),
+                ));
+            }
+            Ok(n) => bytes_read += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
         }
     }
 
@@ -111,6 +120,7 @@ pub fn persist_temp_file(temp_file: tempfile::NamedTempFile, path: &Path) -> std
 pub fn fsync_directory(path: &Path) -> std::io::Result<()> {
     let file = std::fs::File::open(path)?;
     debug_assert!(file.metadata()?.is_dir());
+
     file.sync_all()
 }
 
