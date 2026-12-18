@@ -105,16 +105,10 @@ impl Block {
             CompressionType::None => raw_data,
 
             #[cfg(feature = "lz4")]
-            CompressionType::Lz4 => {
-                #[warn(unsafe_code)]
-                let mut builder =
-                    unsafe { Slice::builder_unzeroed(header.uncompressed_length as usize) };
-
-                lz4_flex::decompress_into(&raw_data, &mut builder)
-                    .map_err(|_| crate::Error::Decompress(compression))?;
-
-                builder.freeze().into()
-            }
+            CompressionType::Lz4 => crate::compression::lz4_decompress_exact(
+                &raw_data,
+                header.uncompressed_length as usize,
+            )?,
         };
 
         debug_assert_eq!(header.uncompressed_length, {
@@ -167,14 +161,10 @@ impl Block {
                 #[expect(clippy::indexing_slicing)]
                 let raw_data = &buf[Header::serialized_len()..];
 
-                #[warn(unsafe_code)]
-                let mut builder =
-                    unsafe { Slice::builder_unzeroed(header.uncompressed_length as usize) };
-
-                lz4_flex::decompress_into(raw_data, &mut builder)
-                    .map_err(|_| crate::Error::Decompress(compression))?;
-
-                builder.freeze().into()
+                crate::compression::lz4_decompress_exact(
+                    raw_data,
+                    header.uncompressed_length as usize,
+                )?
             }
         };
 

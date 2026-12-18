@@ -85,22 +85,19 @@ impl<'a> Reader<'a> {
 
             #[cfg(feature = "lz4")]
             CompressionType::Lz4 => {
-                #[warn(unsafe_code)]
-                let mut builder = unsafe { UserValue::builder_unzeroed(real_val_len as usize) };
-
-                lz4_flex::decompress_into(&raw_data, &mut builder)
-                    .map_err(|_| crate::Error::Decompress(self.blob_file.0.meta.compression))?;
-
-                builder.freeze().into()
+                // NOTE: real_val_len is not covered by the checksum, so it is validated
+                crate::compression::lz4_decompress_exact(&raw_data, real_val_len as usize)?
             }
         };
 
-        debug_assert_eq!(real_val_len, {
-            #[expect(clippy::cast_possible_truncation, reason = "values are u32 length max")]
-            {
-                value.len() as u32
-            }
-        });
+        // NOTE: real_val_len is not covered by the checksum
+        if value.len() != real_val_len as usize {
+            log::error!(
+                "Blob {vhandle:?} has length {}, but its header says {real_val_len}",
+                value.len(),
+            );
+            return Err(crate::Error::InvalidHeader("Blob"));
+        }
 
         Ok(value)
     }
