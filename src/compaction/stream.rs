@@ -195,17 +195,28 @@ impl<'a, I: Iterator<Item = Item>, F: StreamFilter + 'a> Iterator for Compaction
                     }
 
                     // NOTE: If next item is an actual value, and current value is weak tombstone,
-                    // drop the tombstone
-                    let drop_weak_tombstone = peeked.key.value_type == ValueType::Value
-                        && head.key.value_type == ValueType::WeakTombstone;
+                    // both cancel each other out
+                    if head.key.value_type == ValueType::WeakTombstone
+                        && peeked.key.value_type == ValueType::Value
+                    {
+                        // A weak tombstone only cancels out the single value directly
+                        // below it. Anything older (e.g. a strong tombstone) must keep
+                        // shadowing older versions, which may live in tables that are not
+                        // part of this compaction, so we must not drain the whole key here.
+                        //
+                        // The next-older version (if any) becomes the new head and goes
+                        // through the regular GC logic.
+                        if let Some(Ok(cancelled)) = self.inner.next() {
+                            if let Some(watcher) = &mut self.dropped_callback {
+                                watcher.on_dropped(&cancelled);
+                            }
+                        }
+                        continue;
+                    }
 
                     // NOTE: Next item is expired,
                     // so the tail of this user key is entirely expired, so drain it all
                     fail_iter!(self.drain_key(&head.key.user_key));
-
-                    if drop_weak_tombstone {
-                        continue;
-                    }
                 }
             } else if head.is_tombstone() && self.evict_tombstones {
                 continue;
@@ -503,6 +514,66 @@ mod tests {
         // NOTE: Weak tombstone is consumed because value is GC'ed
 
         iter_closed!(iter);
+    }
+
+    /// A weak tombstone must only cancel the single value below it: an older
+    /// strong tombstone has to survive, because the value it shadows may live
+    /// in a table that is not part of this compaction.
+    #[test]
+    #[expect(clippy::unwrap_used)]
+    fn compaction_stream_weak_tombstone_keeps_older_tombstone() -> crate::Result<()> {
+        #[rustfmt::skip]
+        let vec = stream![
+          "a", "", "W",
+          "a", "new", "V",
+          "a", "", "T",
+        ];
+
+        let iter = vec.iter().cloned().map(Ok);
+        let mut cb = TrackCallback::default();
+        let mut iter = CompactionStream::new(iter, 1_000).with_drop_callback(&mut cb);
+
+        assert_eq!(
+            InternalValue::from_components(*b"a", *b"", 997, ValueType::Tombstone),
+            iter.next().unwrap()?,
+        );
+        iter_closed!(iter);
+        drop(iter);
+
+        assert_eq!(
+            vec![InternalValue::from_components(*b"a", *b"new", 998, ValueType::Value)],
+            cb.items,
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    #[expect(clippy::unwrap_used)]
+    fn compaction_stream_weak_tombstone_keeps_older_tombstone_drains_rest() -> crate::Result<()> {
+        #[rustfmt::skip]
+        let vec = stream![
+          "a", "", "W",
+          "a", "new", "V",
+          "a", "", "T",
+          "a", "old", "V",
+          "b", "", "V",
+        ];
+
+        let iter = vec.iter().cloned().map(Ok);
+        let mut iter = CompactionStream::new(iter, 1_000);
+
+        assert_eq!(
+            InternalValue::from_components(*b"a", *b"", 997, ValueType::Tombstone),
+            iter.next().unwrap()?,
+        );
+        assert_eq!(
+            InternalValue::from_components(*b"b", *b"", 999, ValueType::Value),
+            iter.next().unwrap()?,
+        );
+        iter_closed!(iter);
+
+        Ok(())
     }
 
     #[test]
