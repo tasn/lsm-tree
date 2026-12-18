@@ -580,6 +580,38 @@ mod tests {
         Ok(())
     }
 
+    /// Weak remove over a strong tombstone: the weak tombstone only cancels the single
+    /// value below it, the strong tombstone has to survive, because the value it shadows
+    /// may live in a table that is not part of this compaction
+    #[test]
+    #[expect(clippy::unwrap_used)]
+    fn compaction_stream_weak_tombstone_cancel_keeps_older_tombstone() -> crate::Result<()> {
+        #[rustfmt::skip]
+        let vec = stream![
+          "a", "", "W",
+          "a", "new", "V",
+          "a", "", "T",
+        ];
+
+        let iter = vec.iter().cloned().map(Ok);
+        let mut cb = TrackCallback::default();
+        let mut iter = CompactionStream::new(iter, 1_000).with_drop_callback(&mut cb);
+
+        assert_eq!(
+            InternalValue::from_components(*b"a", *b"", 997, ValueType::Tombstone),
+            iter.next().unwrap()?,
+        );
+        iter_closed!(iter);
+        drop(iter);
+
+        assert_eq!(
+            vec![InternalValue::from_components(*b"a", *b"new", 998, ValueType::Value)],
+            cb.items,
+        );
+
+        Ok(())
+    }
+
     /// https://github.com/fjall-rs/lsm-tree/issues/321
     ///
     /// The newest version (60) is above the GC watermark (50), so the newest version
